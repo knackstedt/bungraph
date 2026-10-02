@@ -4,7 +4,7 @@ import { AbortedError } from '../utils/retry';
 import { detectNativeFromPackument, getCliCommands, type NativeKind } from './native';
 import { isPrerelease } from './timeline';
 
-export type DependencySource = 'npm' | 'pypi' | 'crates' | 'go' | 'nuget' | 'github' | 'gitlab' | 'bitbucket' | 'external' | 'other';
+export type DependencySource = 'npm' | 'pypi' | 'crates' | 'go' | 'nuget' | 'github' | 'gitlab' | 'bitbucket' | 'external' | 'workspace' | 'other';
 
 // In memory representation of the graph
 export interface GraphNodeData {
@@ -108,6 +108,12 @@ export function detectSource(_name: string, version: string): DependencySource {
 
     if (version.startsWith('http')) return 'external';
     if (version.startsWith('git+') || version.startsWith('git:')) return 'external';
+
+    // npm: alias spec installs another package under this name
+    if (version.startsWith('npm:')) return 'npm';
+
+    // Workspace/local protocols resolve locally, not via a registry
+    if (/^(workspace|file|link|portal|patch|catalog|jsr):/.test(version)) return 'workspace';
 
     // If it looks like a semver range or 'latest', it's likely npm
     if (semver.validRange(version) || version === 'latest' || version === 'local') return 'npm';
@@ -328,18 +334,51 @@ async function runBfsResolution(
     await runBfs(graph, queue, options, onProgress, {
         ghostSource: (item) => detectSource(item.name, item.versionDef),
         process: async ({ name, versionDef, parentId, isPeer, isDev }, ctx) => {
-            let resolvedVersion = versionDef;
-
-            const meta = await fetchPackageMeta(name, options.signal);
-
-            const versions = Object.keys(meta.versions);
-            if (versionDef === 'latest') {
-                resolvedVersion = meta['dist-tags'].latest || versions[versions.length - 1];
-            } else {
-                resolvedVersion = resolveVersion(versionDef, versions);
+            // Workspace/local protocols never resolve through the registry —
+            // fetching them would 404 into false ghost nodes
+            const localMatch = versionDef.match(/^(workspace|file|link|portal|patch|catalog|jsr):/);
+            if (localMatch) {
+                const nodeId = `${name}@${versionDef}`;
+                if (parentId) {
+                    const edgeType = isPeer ? 'peer' : isDev ? 'dev' : 'dependency';
+                    ctx.addEdge(parentId, nodeId, edgeType);
+                }
+                if (!graph.nodes.has(nodeId) && !inProgress.has(nodeId)) {
+                    graph.nodes.set(nodeId, {
+                        id: nodeId,
+                        pkgName: name,
+                        version: versionDef,
+                        description: `${localMatch[1]}: dependency — not resolved via npm registry`,
+                        maintainers: 0,
+                        lastPublish: new Date().toISOString(),
+                        dependencies: {},
+                        source: 'workspace'
+                    });
+                }
+                return;
             }
 
-            const nodeId = `${name}@${resolvedVersion}`;
+            // npm: alias specs — `npm:real-pkg@^2` installs real-pkg under a
+            // different name; resolve the aliased package under its real name
+            let lookupName = name;
+            let lookupDef = versionDef;
+            if (lookupDef.startsWith('npm:')) {
+                const m = lookupDef.slice(4).match(/^(@[^/]+\/[^@]+|[^@]+?)(?:@(.+))?$/);
+                if (m) {
+                    lookupName = m[1];
+                    lookupDef = m[2] || 'latest';
+                }
+            }
+
+            const meta = await fetchPackageMeta(lookupName, options.signal);
+
+            const versions = Object.keys(meta.versions);
+            // Named dist-tags (latest, beta, next, …) resolve via dist-tags;
+            // everything else goes through semver range resolution
+            const distTag = meta['dist-tags']?.[lookupDef];
+            const resolvedVersion = distTag || resolveVersion(lookupDef, versions);
+
+            const nodeId = `${lookupName}@${resolvedVersion}`;
 
             if (parentId) {
                 const edgeType = isPeer ? 'peer' : isDev ? 'dev' : 'dependency';
