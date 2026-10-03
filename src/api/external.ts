@@ -1,12 +1,15 @@
-import { PersistentCache } from '../utils/cache';
+import { LIVE_TTL, PersistentCache } from '../utils/cache';
 
 /**
  * Optional third-party metadata feeds for rendered graph nodes.
  *
  * - bundlephobia: minified/gzip size for npm packages
  * - ungh.cc:      GitHub repository stats (stars, forks, last push)
- * - repology:     which OS package repositories ship the project
+ * - ecosyste.ms:  dependents/downloads/rank + repo metadata, all ecosystems
  * - libraries.io: dependents/rank (requires VITE_LIBRARIES_IO_KEY)
+ * - osv.dev:      advisory details (see api/osv.ts)
+ *
+ * (repology was dropped: its API has no CORS support.)
  *
  * Every fetch is best-effort: failures return null/empty rather than
  * throwing, since these feeds are additive metadata, never blocking.
@@ -21,6 +24,10 @@ export interface RepoStats {
     stars: number;
     forks: number;
     pushedAt?: string;
+    /** Repo is archived/read-only — a strong abandonment signal */
+    archived?: boolean;
+    openIssues?: number;
+    language?: string;
 }
 
 export interface LibrariesIoInfo {
@@ -121,26 +128,95 @@ export async function fetchRepoStats(owner: string, repo: string, signal?: Abort
         } catch {
             return null;
         }
-    });
+    }, LIVE_TTL);
 }
 
-/** repology — distinct package repositories that ship this project. */
-export async function fetchRepologyRepos(name: string, signal?: AbortSignal): Promise<string[]> {
-    return PersistentCache.getOrComputeRegistry(`repology:${name}`, async () => {
+/**
+ * ecosyste.ms — free, CORS-enabled package index covering all five
+ * ecosystems. Replaces repology (no CORS) and covers the libraries.io
+ * use case without an API key.
+ */
+export const ECOSYSTE_REGISTRIES: Record<string, string> = {
+    npm: 'npmjs.org',
+    pypi: 'pypi.org',
+    crates: 'crates.io',
+    go: 'proxy.golang.org',
+    nuget: 'nuget.org'
+};
+
+export interface EcosysteMsInfo {
+    /** Packages that depend on this package */
+    dependents?: number;
+    /** Repos that depend on this package */
+    dependentRepos?: number;
+    /** Registry download count over `downloadsPeriod` */
+    downloads?: number;
+    downloadsPeriod?: string;
+    /** rankings.average — percentile-ish 0–100 popularity score */
+    rank?: number;
+    /** First release timestamp — package age signal */
+    firstPublish?: string;
+    /** Repo metadata, when the package links a known repo */
+    repoStats?: RepoStats;
+    repoUrl?: string;
+}
+
+interface EcosysteRepoMeta {
+    stargazers_count?: number;
+    forks_count?: number;
+    pushed_at?: string;
+    archived?: boolean;
+    open_issues_count?: number;
+    language?: string;
+}
+
+interface EcosystePackageResponse {
+    dependent_packages_count?: number;
+    dependent_repos_count?: number;
+    downloads?: number;
+    downloads_period?: string;
+    rankings?: { average?: number };
+    first_release_published_at?: string;
+    repository_url?: string;
+    repo_metadata?: EcosysteRepoMeta | null;
+}
+
+export async function fetchEcosysteMsInfo(source: string, name: string, signal?: AbortSignal): Promise<EcosysteMsInfo | null> {
+    const registry = ECOSYSTE_REGISTRIES[source];
+    if (!registry) return null;
+
+    return PersistentCache.getOrComputeRegistry(`ecosystems:${source}:${name}`, async () => {
         try {
-            const res = await fetch(`https://repology.org/api/v1/project/${encodeURIComponent(name)}`, { signal });
-            if (!res.ok) return [];
-            const data = await res.json();
-            if (!Array.isArray(data)) return [];
-            const repos = new Set<string>();
-            for (const entry of data) {
-                if (entry?.repo && typeof entry.repo === 'string') repos.add(entry.repo);
-            }
-            return Array.from(repos).sort();
+            const res = await fetch(
+                `https://packages.ecosyste.ms/api/v1/registries/${registry}/packages/${encodeURIComponent(name)}`,
+                { signal }
+            );
+            if (!res.ok) return null;
+            const data = await res.json() as EcosystePackageResponse;
+            if (!data || typeof data !== 'object') return null;
+
+            const rm = data.repo_metadata;
+            return {
+                dependents: data.dependent_packages_count,
+                dependentRepos: data.dependent_repos_count,
+                downloads: data.downloads,
+                downloadsPeriod: data.downloads_period,
+                rank: typeof data.rankings?.average === 'number' ? data.rankings.average : undefined,
+                firstPublish: data.first_release_published_at || undefined,
+                repoUrl: data.repository_url || undefined,
+                repoStats: rm && typeof rm.stargazers_count === 'number' ? {
+                    stars: rm.stargazers_count,
+                    forks: rm.forks_count ?? 0,
+                    pushedAt: rm.pushed_at || undefined,
+                    archived: rm.archived,
+                    openIssues: rm.open_issues_count,
+                    language: rm.language || undefined
+                } : undefined
+            };
         } catch {
-            return [];
+            return null;
         }
-    });
+    }, LIVE_TTL);
 }
 
 const LIBRARIES_IO_PLATFORMS: Record<string, string> = {
@@ -179,5 +255,5 @@ export async function fetchLibrariesIoInfo(source: string, name: string, signal?
         } catch {
             return null;
         }
-    });
+    }, LIVE_TTL);
 }

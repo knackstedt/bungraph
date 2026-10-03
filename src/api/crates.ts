@@ -1,5 +1,5 @@
 import semver from 'semver';
-import { PersistentCache } from '../utils/cache';
+import { LIVE_TTL, PersistentCache } from '../utils/cache';
 import { isAbortError, PermanentError, withRetry } from '../utils/retry';
 
 export interface CratesVersion {
@@ -127,9 +127,8 @@ export async function fetchPackageMeta(name: string, signal?: AbortSignal): Prom
         }, 5, 2500, signal);
     };
 
-    return PersistentCache.getOrComputeRegistry(cacheKey, fetchAndCache);
+    return PersistentCache.getOrComputeRegistry(cacheKey, fetchAndCache, LIVE_TTL);
 }
-
 /**
  * Fetch dependencies for a specific version of a crate.
  */

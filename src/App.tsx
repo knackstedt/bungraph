@@ -1,8 +1,8 @@
 import type { Edge, Node } from '@xyflow/react';
 import { Check, Copy, GitCompare, Github, History, Package, Search, X } from 'lucide-react';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ComparisonInput, type ComparisonSpec } from './components/ComparisonInput';
-import { ComparisonView, type ComparisonSide } from './components/ComparisonView';
+import { ComparisonView } from './components/ComparisonView';
 import { GraphView } from './components/GraphView';
 import { Legend } from './components/Legend';
 import { LoadingOverlay } from './components/LoadingOverlay';
@@ -10,54 +10,34 @@ import { SidebarInfo } from './components/SidebarInfo';
 import { TimelineView } from './components/TimelineView';
 import { WarningTogglesPanel, type WarningToggles } from './components/WarningTogglesPanel';
 import { ViewportContext } from './components/viewportContext';
+import { useGraphResolution, type ResolutionResult } from './hooks/useGraphResolution';
+import { useViewMode } from './hooks/useViewMode';
 import { buildPackageIdentifier, buildURL, parsePackageVersion, parseURLState, updateURL, type CompareState } from './utils/urlState';
 
-import { enrichGraph, loadEcosystem } from './graph/ecosystems';
+import { loadEcosystem } from './graph/ecosystems';
 import { computeHighlightedGraph } from './graph/highlight';
 import { fetchPackageMeta } from './api/npm';
-import { layoutGraph } from './graph/layout';
-import { detectManifestFileName, detectManifestUrl, fetchManifestFromUrl, parseManifestContent } from './utils/fetchManifest';
+import { detectManifestFileName, detectManifestUrl, parseManifestContent } from './utils/fetchManifest';
 import type { GraphNodeData, ResolvedGraph } from './graph/resolver';
 import { MICROPACKAGE_SIZE_THRESHOLD } from './graph/resolver';
-import { buildTimelineFromVersions, type TimelineVersion } from './graph/timeline';
-import { isAbortError, PermanentError } from './utils/retry';
+import { buildTimelineFromVersions } from './graph/timeline';
 
 type NodeRelationship = 'selected' | 'upstream' | 'downstream' | 'dedicated' | 'both' | 'dimmed';
 type AppGraphNode = Node<Record<string, unknown> & GraphNodeData & { relationship?: NodeRelationship; searchMatch?: boolean; }>;
 type AppGraphEdge = Edge;
 
-const emptyComparisonSide = (): ComparisonSide => ({
-  title: '',
-  nodes: [],
-  edges: [],
-  isLoading: false,
-  progress: { resolved: 0, total: 0 },
-  loadingLabel: '',
-  error: null
-});
-
 function App() {
-  // Timeline mode state
-  const [isTimelineMode, setIsTimelineMode] = useState(false);
-  const [timelineVersions, setTimelineVersions] = useState<TimelineVersion[]>([]);
-
-  // Comparison mode state
-  const [isComparisonMode, setIsComparisonMode] = useState(false);
-  const [comparisonLeftSpec, setComparisonLeftSpec] = useState<ComparisonSpec | null>(null);
-  const [comparisonRightSpec, setComparisonRightSpec] = useState<ComparisonSpec | null>(null);
-  const [comparisonLeftData, setComparisonLeftData] = useState<ComparisonSide>(emptyComparisonSide);
-  const [comparisonRightData, setComparisonRightData] = useState<ComparisonSide>(emptyComparisonSide);
-  const [fitViewSignalLeft, setFitViewSignalLeft] = useState(0);
-  const [fitViewSignalRight, setFitViewSignalRight] = useState(0);
+  // View mode state machine + per-mode state (comparison sides, timeline)
+  const viewMode = useViewMode();
+  // Single-graph resolution lifecycle (abort, progress, loading overlay)
+  const resolution = useGraphResolution();
+  const { isLoading, progress, loadingLabel } = resolution;
 
   const [searchInput, setSearchInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [errorLine, setErrorLine] = useState<string | null>(null);
   const [warningLine, setWarningLine] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [progress, setProgress] = useState<{ resolved: number; total: number; }>({ resolved: 0, total: 0 });
-  const [loadingLabel, setLoadingLabel] = useState('');
   const [notFoundPackage, setNotFoundPackage] = useState<string | null>(null);
   const [fitViewSignal, setFitViewSignal] = useState(0);
   const [showPeerDeps, setShowPeerDeps] = useState(false);
@@ -66,9 +46,7 @@ function App() {
   const [lastSearchedRegistry, setLastSearchedRegistry] = useState<'npm' | 'pypi' | 'crates' | 'go' | 'nuget'>('npm');
   const [searchRegistry, setSearchRegistry] = useState<'npm' | 'pypi' | 'crates' | 'go' | 'nuget'>('npm');
   const [manifestUrl, setManifestUrl] = useState<string | null>(null);
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const comparisonAbortRef = useRef<Partial<Record<'left' | 'right', AbortController>>>({});
-  const timelineGraphCacheRef = useRef<Map<string, ResolvedGraph>>(new Map());
+  const [timelineLoading, setTimelineLoading] = useState(false);
   const viewportContext = useContext(ViewportContext);
   const [copied, setCopied] = useState(false);
 
@@ -97,113 +75,58 @@ function App() {
     edges: []
   });
 
-  // Comparison mode graph generation
-  const generateComparisonGraph = async (
-    spec: ComparisonSpec,
-    side: 'left' | 'right',
-    setSideData: React.Dispatch<React.SetStateAction<ComparisonSide>>
-  ) => {
-    // Cancel any in-flight resolution for this side
-    comparisonAbortRef.current[side]?.abort();
-    const abortController = new AbortController();
-    comparisonAbortRef.current[side] = abortController;
-    const signal = abortController.signal;
-
-    setSideData(prev => ({
-      ...prev,
-      isLoading: true,
-      error: null,
-      loadingLabel: `Resolving ${spec.name || 'dependencies'}...`,
-      progress: { resolved: 0, total: 1 }
-    }));
-
-    let lastProgress = { resolved: 0, total: 0 };
-    const onProgress = (resolved: number, total: number) => {
-      lastProgress = { resolved, total };
-      setSideData(prev => ({ ...prev, progress: { resolved, total } }));
-    };
-
-    try {
-      const registry = spec.source;
-      const driver = await loadEcosystem(registry);
-
-      let tree: ResolvedGraph;
-      if (spec.type === 'file' && spec.fileContent) {
-        // Handle file-based specs
-        const manifest = parseManifestContent(spec.fileContent, registry, spec.name || 'manifest');
-        if (!manifest) {
-          throw new Error(`Unsupported registry: ${registry}`);
-        }
-        tree = await driver.resolveManifest(manifest, { showPeerDeps, signal }, onProgress);
-      } else if (spec.name) {
-        // Handle package specs
-        tree = await driver.resolveTree(spec.name, spec.version, { showPeerDeps, signal }, onProgress);
-      } else {
-        throw new Error('Invalid spec: no name or file content');
-      }
-
-      setSideData(prev => ({ ...prev, loadingLabel: 'Enriching with deps.dev metadata…' }));
-      await enrichGraph(driver, tree, signal);
-
-      setSideData(prev => ({ ...prev, loadingLabel: 'Computing layout…' }));
-
-      const layout = await layoutGraph(tree);
-
-      setSideData({
-        title: spec.name || 'Unknown',
-        subtitle: spec.version ? `v${spec.version}` : undefined,
-        nodes: layout.nodes,
-        edges: layout.edges,
-        isLoading: false,
-        progress: lastProgress,
-        loadingLabel: '',
-        error: null
-      });
-
-      if (side === 'left') {
-        setFitViewSignalLeft(s => s + 1);
-      } else {
-        setFitViewSignalRight(s => s + 1);
-      }
-    } catch (err: unknown) {
-      if (isAbortError(err)) {
-        return;
-      }
-      const message = err instanceof Error ? err.message : 'Failed to generate graph';
-      setSideData(prev => ({
-        ...prev,
-        isLoading: false,
-        error: message
-      }));
+  /** Surface non-fatal resolution issues (errors → console, cycles → warning line). */
+  const reportGraphIssues = useCallback((tree: ResolvedGraph) => {
+    if (tree.errors.length > 0) {
+      console.warn('Dependency resolution had errors:', tree.errors);
     }
-  };
+    if (tree.cycles.length > 0) {
+      console.warn('Dependency cycles detected:', tree.cycles);
+      setWarningLine(`Detected ${tree.cycles.length} dependency cycle${tree.cycles.length === 1 ? '' : 's'}.`);
+    }
+  }, []);
+
+  /** Publish a resolution result to the single-graph view + error surfaces. */
+  const applyResolutionResult = useCallback((result: ResolutionResult, rootLabel: string) => {
+    switch (result.status) {
+      case 'ok':
+        setGraphData({ nodes: result.graph.nodes, edges: result.graph.edges });
+        setSelectedNode(null);
+        setFitViewSignal(s => s + 1);
+        break;
+      case 'not-found':
+        setNotFoundPackage(rootLabel);
+        break;
+      case 'error':
+        setErrorLine(result.message);
+        break;
+      // 'aborted' — a newer job owns the view, nothing to do
+    }
+  }, []);
 
   const handleCompare = async () => {
-    if (!comparisonLeftSpec || !comparisonRightSpec) return;
+    const { leftSpec, rightSpec } = viewMode;
+    if (!leftSpec || !rightSpec) return;
 
     // Update URL with comparison state
     const compareState: CompareState = {
-      ecosystem: comparisonLeftSpec.source,
-      oldPackage: comparisonLeftSpec.name || '',
-      oldVersion: comparisonLeftSpec.version,
-      newPackage: comparisonRightSpec.name || '',
-      newVersion: comparisonRightSpec.version
+      ecosystem: leftSpec.source,
+      oldPackage: leftSpec.name || '',
+      oldVersion: leftSpec.version,
+      newPackage: rightSpec.name || '',
+      newVersion: rightSpec.version
     };
     updateURL({
-      ecosystem: comparisonLeftSpec.source,
-      pkg: comparisonLeftSpec.name || '',
+      ecosystem: leftSpec.source,
+      pkg: leftSpec.name || '',
       filters: warningToggles,
       showPeerDeps,
-      version: comparisonLeftSpec.version,
+      version: leftSpec.version,
       compare: compareState,
       micropackageThreshold
     });
 
-    // Generate both graphs in parallel
-    await Promise.all([
-      generateComparisonGraph(comparisonLeftSpec, 'left', setComparisonLeftData),
-      generateComparisonGraph(comparisonRightSpec, 'right', setComparisonRightData)
-    ]);
+    await viewMode.compare(leftSpec, rightSpec, showPeerDeps);
   };
 
   // Restore state from URL — runs on mount and on hashchange (back/forward nav)
@@ -212,7 +135,7 @@ function App() {
     if (urlState) {
       // Check for comparison mode first
       if (urlState.compare) {
-        setIsComparisonMode(true);
+        viewMode.enterCompare();
         setSearchRegistry(urlState.compare.ecosystem);
         setLastSearchedRegistry(urlState.compare.ecosystem);
 
@@ -223,7 +146,7 @@ function App() {
           name: urlState.compare.oldPackage,
           version: urlState.compare.oldVersion
         };
-        setComparisonLeftSpec(leftSpec);
+        viewMode.setLeftSpec(leftSpec);
 
         // Set up right spec
         const rightSpec: ComparisonSpec = {
@@ -232,7 +155,7 @@ function App() {
           name: urlState.compare.newPackage,
           version: urlState.compare.newVersion
         };
-        setComparisonRightSpec(rightSpec);
+        viewMode.setRightSpec(rightSpec);
 
         // Apply filters if present
         if (urlState.filters) {
@@ -248,7 +171,7 @@ function App() {
         // Trigger comparison after a brief delay to let React set state
         setTimeout(() => {
           // Use the local specs directly since state updates are batched
-          // and comparisonLeftSpec might not be updated yet
+          // and the spec state might not be updated yet
           const compareState = {
             ecosystem: leftSpec.source,
             oldPackage: leftSpec.name || '',
@@ -266,14 +189,9 @@ function App() {
             micropackageThreshold: urlState.micropackageThreshold
           });
 
-          // Generate both graphs using local specs, not state
-          setComparisonLeftData(prev => ({ ...prev, isLoading: true, loadingLabel: 'Resolving dependencies…' }));
-          setComparisonRightData(prev => ({ ...prev, isLoading: true, loadingLabel: 'Resolving dependencies…' }));
-
-          Promise.all([
-            generateComparisonGraph(leftSpec, 'left', setComparisonLeftData),
-            generateComparisonGraph(rightSpec, 'right', setComparisonRightData)
-          ]);
+          // Generate both graphs using local specs, not state — and the
+          // URL-decoded showPeerDeps rather than the stale default
+          viewMode.compare(leftSpec, rightSpec, urlState.showPeerDeps ?? false);
         }, 100);
 
         return;
@@ -324,7 +242,7 @@ function App() {
   // Update URL when ecosystem/package/filters change
   useEffect(() => {
     // Don't update URL during comparison mode - comparison has its own URL format
-    if (isComparisonMode) return;
+    if (viewMode.isCompare) return;
 
     if (lastSearchedInput && lastSearchedRegistry) {
       const viewport = viewportContext?.getViewport();
@@ -339,11 +257,11 @@ function App() {
         micropackageThreshold
       });
     }
-  }, [lastSearchedInput, lastSearchedRegistry, lastSearchedVersion, warningToggles, viewportContext, showPeerDeps, manifestUrl, isComparisonMode, micropackageThreshold]);
+  }, [lastSearchedInput, lastSearchedRegistry, lastSearchedVersion, warningToggles, viewportContext, showPeerDeps, manifestUrl, viewMode.isCompare, micropackageThreshold]);
 
   // Throttled viewport updates to URL
   useEffect(() => {
-    if (!viewportContext || !lastSearchedInput || isComparisonMode) return;
+    if (!viewportContext || !lastSearchedInput || viewMode.isCompare) return;
 
     const interval = setInterval(() => {
       const viewport = viewportContext.getViewport();
@@ -365,81 +283,18 @@ function App() {
     }, 500); // Update every 500ms
 
     return () => clearInterval(interval);
-  }, [viewportContext, lastSearchedInput, lastSearchedRegistry, lastSearchedVersion, warningToggles, showPeerDeps, manifestUrl, isComparisonMode, micropackageThreshold]);
-
-  const makeProgressCallback = (label: string) => {
-    setLoadingLabel(label);
-    setProgress({ resolved: 0, total: 0 });
-    return (resolved: number, total: number) => {
-      setProgress({ resolved, total });
-    };
-  };
-
-  // Shared tail of every graph-load path: surface resolution issues, run
-  // enrichment passes, compute the layout, and publish the graph.
-  const layoutResolvedTree = async (
-    driver: Awaited<ReturnType<typeof loadEcosystem>>,
-    tree: ResolvedGraph,
-    signal: AbortSignal
-  ) => {
-    if (tree.errors.length > 0) {
-      console.warn('Dependency resolution had errors:', tree.errors);
-    }
-    if (tree.cycles.length > 0) {
-      console.warn('Dependency cycles detected:', tree.cycles);
-      setWarningLine(`Detected ${tree.cycles.length} dependency cycle${tree.cycles.length === 1 ? '' : 's'}.`);
-    }
-    setLoadingLabel('Enriching with deps.dev metadata…');
-    await enrichGraph(driver, tree, signal);
-    setLoadingLabel('Computing layout…');
-    const layout = await layoutGraph(tree);
-    setGraphData(layout);
-    setSelectedNode(null);
-    setFitViewSignal(s => s + 1);
-  };
+  }, [viewportContext, lastSearchedInput, lastSearchedRegistry, lastSearchedVersion, warningToggles, showPeerDeps, manifestUrl, viewMode.isCompare, micropackageThreshold]);
 
   const generateGraph = async (identifier: string, registry: 'npm' | 'pypi' | 'crates' | 'go' | 'nuget' = 'npm', version?: string, overrideShowPeerDeps?: boolean) => {
-    // Cancel previous search if any
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
-
-    setIsLoading(true);
     setErrorLine(null);
     setWarningLine(null);
     setNotFoundPackage(null);
-    setLoadingLabel(`Resolving ${identifier}...`);
-    setProgress({ resolved: 0, total: 1 });
 
-    const signal = abortController.signal;
-
-    try {
-      const onProgress = makeProgressCallback(`Resolving ${identifier}`);
-
-      const usePeerDeps = overrideShowPeerDeps ?? showPeerDeps;
-      const driver = await loadEcosystem(registry);
-      const tree = await driver.resolveTree(identifier, version, { showPeerDeps: usePeerDeps, signal }, onProgress);
-      await layoutResolvedTree(driver, tree, signal);
-    } catch (err: unknown) {
-      if (isAbortError(err)) {
-        return;
-      }
-      if (err instanceof PermanentError) {
-        setNotFoundPackage(identifier);
-        return;
-      }
-      console.error(err);
-      const message = err instanceof Error ? err.message : 'Failed to generate graph. Check console.';
-      setErrorLine(message);
-    } finally {
-      // Only clear loading if this search is still the current one — a
-      // superseded search must not hide the newer one's progress
-      if (abortControllerRef.current === abortController) {
-        setIsLoading(false);
-      }
-    }
+    const result = await resolution.run(
+      { kind: 'package', ecosystem: registry, name: identifier, version },
+      { showPeerDeps: overrideShowPeerDeps ?? showPeerDeps, onGraphIssues: reportGraphIssues }
+    );
+    applyResolutionResult(result, identifier);
   };
 
   const handleSearch = async (e: React.FormEvent) => {
@@ -449,12 +304,9 @@ function App() {
     const trimmed = searchInput.trim();
 
     // Exit comparison mode if active
-    if (isComparisonMode) {
-      setIsComparisonMode(false);
-      setComparisonLeftSpec(null);
-      setComparisonRightSpec(null);
-      setComparisonLeftData(emptyComparisonSide());
-      setComparisonRightData(emptyComparisonSide());
+    if (viewMode.isCompare) {
+      viewMode.resetComparison();
+      viewMode.exitToGraph();
       // Clear the URL hash
       window.history.replaceState(null, '', '#');
     }
@@ -477,28 +329,17 @@ function App() {
   };
 
   const fetchAndGraphManifest = async (url: string, type: 'npm' | 'pypi' | 'crates' | 'go' | 'nuget') => {
-    setIsLoading(true);
     setErrorLine(null);
     setWarningLine(null);
-    setLoadingLabel(`Fetching manifest from ${type}...`);
-    setProgress({ resolved: 0, total: 1 });
     setManifestUrl(url);
 
-    // Cancel previous search if any — do this before fetching so a stale
-    // manifest download can't outlive a newer request
-    abortControllerRef.current?.abort();
-    const abortController = new AbortController();
-    abortControllerRef.current = abortController;
-    const signal = abortController.signal;
+    const result = await resolution.run(
+      { kind: 'manifestUrl', ecosystem: type, url },
+      { showPeerDeps, onGraphIssues: reportGraphIssues }
+    );
 
-    try {
-      const manifest = await fetchManifestFromUrl(url, type, signal);
-      if (!manifest) {
-        throw new Error('Failed to parse manifest');
-      }
-
-      const onProgress = makeProgressCallback(`Resolving ${manifest.data.name}`);
-
+    if (result.status === 'ok' && result.graph.manifest) {
+      const manifest = result.graph.manifest;
       setLastSearchedRegistry(manifest.type);
       setSearchInput(manifest.type === 'npm'
         ? buildPackageIdentifier(manifest.data.name, manifest.data.version)
@@ -506,20 +347,10 @@ function App() {
       setLastSearchedInput(manifest.data.name);
       // requirements.txt manifests carry a synthetic 'remote' version, not a real one
       setLastSearchedVersion(manifest.type === 'pypi' ? undefined : manifest.data.version);
-
-      const driver = await loadEcosystem(manifest.type);
-      const tree = await driver.resolveManifest(manifest, { showPeerDeps, signal }, onProgress);
-      await layoutResolvedTree(driver, tree, signal);
-    } catch (err: unknown) {
-      if (isAbortError(err)) {
-        return;
-      }
-      const message = err instanceof Error ? err.message : 'Failed to fetch or parse manifest.';
-      setErrorLine(message);
-    } finally {
-      if (abortControllerRef.current === abortController) {
-        setIsLoading(false);
-      }
+      applyResolutionResult(result, url);
+    } else if (result.status !== 'aborted') {
+      // Manifest paths can't hit the not-found dialog — always the error line
+      setErrorLine(result.status === 'error' ? result.message : 'Failed to fetch or parse manifest.');
     }
   };
 
@@ -569,21 +400,12 @@ function App() {
       setIsDragging(false);
 
       // Exit comparison mode if active
-      if (isComparisonMode) {
-        setIsComparisonMode(false);
-        setComparisonLeftSpec(null);
-        setComparisonRightSpec(null);
-        setComparisonLeftData(emptyComparisonSide());
-        setComparisonRightData(emptyComparisonSide());
+      if (viewMode.isCompare) {
+        viewMode.resetComparison();
+        viewMode.exitToGraph();
         // Clear the URL hash
         window.history.replaceState(null, '', '#');
       }
-
-      // Cancel any in-flight resolution before starting a new one
-      abortControllerRef.current?.abort();
-      const abortController = new AbortController();
-      abortControllerRef.current = abortController;
-      const signal = abortController.signal;
 
       const file = e.dataTransfer?.files?.[0];
       const fileType = file ? detectManifestFileName(file.name) : null;
@@ -602,26 +424,19 @@ function App() {
           setLastSearchedInput(manifest.data.name);
           // requirements.txt manifests carry a synthetic 'remote' version, not a real one
           setLastSearchedVersion(fileType === 'pypi' ? undefined : manifest.data.version);
-          setIsLoading(true);
           setErrorLine(null);
           setWarningLine(null);
 
-          const onProgress = makeProgressCallback(`Resolving ${manifest.data.name}`);
-          try {
-            const driver = await loadEcosystem(fileType);
-            const tree = await driver.resolveManifest(manifest, { showPeerDeps, signal }, onProgress);
-            await layoutResolvedTree(driver, tree, signal);
+          const result = await resolution.run(
+            { kind: 'manifest', manifest },
+            { showPeerDeps, onGraphIssues: reportGraphIssues }
+          );
+          if (result.status === 'ok') {
             // Clear URL so refresh doesn't reload
             window.history.replaceState(null, '', '#');
-          } catch (err: unknown) {
-            if (!isAbortError(err)) {
-              const message = err instanceof Error ? err.message : 'Failed to generate graph.';
-              setErrorLine(message);
-            }
-          } finally {
-            if (abortControllerRef.current === abortController) {
-              setIsLoading(false);
-            }
+            applyResolutionResult(result, manifest.data.name);
+          } else if (result.status === 'error') {
+            setErrorLine(result.message);
           }
         } catch (err) {
           const message = err instanceof Error ? err.message : `Failed to parse ${file.name}.`;
@@ -644,7 +459,7 @@ function App() {
       window.removeEventListener('drop', onDrop);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isComparisonMode]);
+  }, [viewMode.isCompare]);
 
 
   // Make sure we pass the full node data to Sidebar
@@ -759,22 +574,22 @@ function App() {
             <button
               type="button"
               onClick={() => {
-                setIsComparisonMode(!isComparisonMode);
-                // Exit timeline mode when entering comparison mode
-                if (isTimelineMode) {
-                  setIsTimelineMode(false);
+                if (viewMode.isCompare) {
+                  viewMode.exitToGraph();
+                } else {
+                  viewMode.enterCompare();
                 }
               }}
-              title={isComparisonMode ? 'Exit comparison mode' : 'Compare versions'}
+              title={viewMode.isCompare ? 'Exit comparison mode' : 'Compare versions'}
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: '6px',
                 padding: '6px 12px',
-                background: isComparisonMode ? 'var(--accent-blue)' : 'var(--glass-bg)',
+                background: viewMode.isCompare ? 'var(--accent-blue)' : 'var(--glass-bg)',
                 border: '1px solid var(--glass-border)',
                 borderRadius: '6px',
-                color: isComparisonMode ? 'white' : 'var(--text-secondary)',
+                color: viewMode.isCompare ? 'white' : 'var(--text-secondary)',
                 fontSize: '13px',
                 cursor: 'pointer',
                 transition: 'all 0.15s ease',
@@ -793,17 +608,15 @@ function App() {
                   return;
                 }
                 try {
-                  setIsLoading(true);
+                  setTimelineLoading(true);
                   const meta = await fetchPackageMeta(lastSearchedInput);
                   const timeline = buildTimelineFromVersions(meta.versions, meta.time);
-                  setTimelineVersions(timeline);
-                  timelineGraphCacheRef.current.clear();
-                  setIsTimelineMode(true);
+                  viewMode.enterTimeline(timeline);
                   setErrorLine(null);
                 } catch (err) {
                   setErrorLine(err instanceof Error ? err.message : 'Failed to fetch package history');
                 } finally {
-                  setIsLoading(false);
+                  setTimelineLoading(false);
                 }
               }}
               disabled={!lastSearchedInput || lastSearchedRegistry !== 'npm' || isLoading}
@@ -813,10 +626,10 @@ function App() {
                 alignItems: 'center',
                 gap: '6px',
                 padding: '6px 12px',
-                background: isTimelineMode ? 'var(--accent-purple)' : 'var(--glass-bg)',
+                background: viewMode.isTimeline ? 'var(--accent-purple)' : 'var(--glass-bg)',
                 border: '1px solid var(--glass-border)',
                 borderRadius: '6px',
-                color: isTimelineMode ? 'white' : 'var(--text-secondary)',
+                color: viewMode.isTimeline ? 'white' : 'var(--text-secondary)',
                 fontSize: '13px',
                 cursor: (!lastSearchedInput || lastSearchedRegistry !== 'npm' || isLoading) ? 'not-allowed' : 'pointer',
                 opacity: (!lastSearchedInput || lastSearchedRegistry !== 'npm') ? 0.5 : 1,
@@ -864,24 +677,24 @@ function App() {
 
       {/* Main Content Area */}
       <main className="app-main">
-        {isTimelineMode ? (
+        {viewMode.isTimeline ? (
           <TimelineView
             packageName={lastSearchedInput}
             registry={lastSearchedRegistry}
-            versions={timelineVersions}
+            versions={viewMode.timelineVersions}
             fetchGraphForVersion={async (version) => {
-              const cached = timelineGraphCacheRef.current.get(version);
+              const cached = viewMode.timelineGraphCacheRef.current.get(version);
               if (cached) return cached;
               const driver = await loadEcosystem('npm');
               const graph = await driver.resolveTree(lastSearchedInput, version, { showPeerDeps });
-              timelineGraphCacheRef.current.set(version, graph);
+              viewMode.timelineGraphCacheRef.current.set(version, graph);
               return graph;
             }}
-            onClose={() => setIsTimelineMode(false)}
+            onClose={() => viewMode.exitToGraph()}
           />
-        ) : isComparisonMode ? (
+        ) : viewMode.isCompare ? (
           <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
-            {!comparisonLeftData.nodes.length && !comparisonRightData.nodes.length ? (
+            {!viewMode.leftData.nodes.length && !viewMode.rightData.nodes.length ? (
               <div style={{
                 flex: 1,
                 display: 'flex',
@@ -891,29 +704,26 @@ function App() {
               }}>
                 <div style={{ maxWidth: '800px', width: '100%' }}>
                   <ComparisonInput
-                    left={comparisonLeftSpec}
-                    right={comparisonRightSpec}
-                    onLeftChange={setComparisonLeftSpec}
-                    onRightChange={setComparisonRightSpec}
+                    left={viewMode.leftSpec}
+                    right={viewMode.rightSpec}
+                    onLeftChange={viewMode.setLeftSpec}
+                    onRightChange={viewMode.setRightSpec}
                     onCompare={handleCompare}
-                    isLoading={comparisonLeftData.isLoading || comparisonRightData.isLoading}
+                    isLoading={viewMode.leftData.isLoading || viewMode.rightData.isLoading}
                   />
                 </div>
               </div>
             ) : (
               <div style={{ flex: 1, position: 'relative' }}>
                 <ComparisonView
-                  left={comparisonLeftData}
-                  right={comparisonRightData}
-                  fitViewSignalLeft={fitViewSignalLeft}
-                  fitViewSignalRight={fitViewSignalRight}
+                  left={viewMode.leftData}
+                  right={viewMode.rightData}
+                  fitViewSignalLeft={viewMode.fitLeft}
+                  fitViewSignalRight={viewMode.fitRight}
                 />
                 <button
                   onClick={() => {
-                    setComparisonLeftData(emptyComparisonSide());
-                    setComparisonRightData(emptyComparisonSide());
-                    setComparisonLeftSpec(null);
-                    setComparisonRightSpec(null);
+                    viewMode.resetComparison();
                     // Clear the URL hash
                     window.history.replaceState(null, '', '#');
                   }}
@@ -947,10 +757,10 @@ function App() {
               fitViewSignal={fitViewSignal}
             />
             <LoadingOverlay
-              isVisible={isLoading}
+              isVisible={isLoading || timelineLoading}
               resolved={progress.resolved}
               total={progress.total}
-              label={loadingLabel}
+              label={timelineLoading ? 'Fetching package history…' : loadingLabel}
             />
             <Legend />
             {/* Graph Search Input */}
@@ -1031,7 +841,7 @@ function App() {
         )}
 
         {/* Sidebar overlay - only show in single view mode */}
-        {!isComparisonMode && !isTimelineMode && (
+        {viewMode.mode === 'graph' && (
           <SidebarInfo
             nodeId={selectedNode}
             nodeData={selectedNodeData}

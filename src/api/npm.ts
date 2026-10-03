@@ -1,4 +1,4 @@
-import { PersistentCache } from '../utils/cache';
+import { LIVE_TTL, PersistentCache } from '../utils/cache';
 import { PermanentError, withRetry } from '../utils/retry';
 
 // Raw npm registry response format (before normalization)
@@ -178,22 +178,25 @@ export async function fetchPackageMeta(name: string, signal?: AbortSignal): Prom
         }, 5, 2500, signal);
     };
 
-    return PersistentCache.getOrComputeRegistry(cacheKey, fetchAndCache);
+    // Packuments contain moving dist-tags — keep them fresh
+    return PersistentCache.getOrComputeRegistry(cacheKey, fetchAndCache, LIVE_TTL);
 }
 
 export async function getDownloads(name: string, signal?: AbortSignal): Promise<number | null> {
     try {
-        const data = await withRetry(async () => {
-            // Scoped packages need special encoding: @scope/name -> @scope%2Fname
-            const encodedName = name.startsWith('@')
-                ? `@${name.slice(1).replace(/\//g, '%2F')}`
-                : encodeURIComponent(name);
-            const res = await fetch(`https://api.npmjs.org/downloads/point/last-week/${encodedName}`, { signal });
-            if (!res.ok) {
-                throw new Error(`Failed to fetch downloads: ${res.statusText} (${res.status})`);
-            }
-            return res.json();
-        }, 5, 2500, signal);
+        const data = await PersistentCache.getOrComputeRegistry(`npm-dl:${name}`, async () => {
+            return await withRetry(async () => {
+                // Scoped packages need special encoding: @scope/name -> @scope%2Fname
+                const encodedName = name.startsWith('@')
+                    ? `@${name.slice(1).replace(/\//g, '%2F')}`
+                    : encodeURIComponent(name);
+                const res = await fetch(`https://api.npmjs.org/downloads/point/last-week/${encodedName}`, { signal });
+                if (!res.ok) {
+                    throw new Error(`Failed to fetch downloads: ${res.statusText} (${res.status})`);
+                }
+                return res.json();
+            }, 5, 2500, signal);
+        }, LIVE_TTL);
         return data.downloads || 0;
     } catch (e) {
         console.error('Failed to fetch downloads', e);

@@ -1,4 +1,4 @@
-import { PersistentCache } from '../utils/cache';
+import { LIVE_TTL, PersistentCache } from '../utils/cache';
 import { PermanentError, withRetry } from '../utils/retry';
 
 export interface PyPIPackageMeta {
@@ -57,7 +57,8 @@ export async function fetchPackageMeta(name: string, signal?: AbortSignal): Prom
         }, 5, 2500, signal);
     };
 
-    return PersistentCache.getOrComputeRegistry(cacheKey, fetchAndCache);
+    // Latest release moves with every publish — keep the packument fresh
+    return PersistentCache.getOrComputeRegistry(cacheKey, fetchAndCache, LIVE_TTL);
 }
 
 /**

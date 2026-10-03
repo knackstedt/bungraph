@@ -1,4 +1,6 @@
 import { fetchPackageMeta } from '../api/npm';
+import type { OsvVulnDetail } from '../api/osv';
+import type { EcosysteMsInfo, RepoStats } from '../api/external';
 import { enrichBulkWithDepsDevData } from '../utils/depsdev-enrichment';
 import { AbortedError } from '../utils/retry';
 import { detectNativeFromPackument, getCliCommands, type NativeKind } from './native';
@@ -43,8 +45,8 @@ export interface GraphNodeData {
     isDirectDep?: boolean;
     /** SPDX licenses from deps.dev (more accurate than registry data) */
     spdxLicenses?: string[];
-    /** Security advisories from deps.dev */
-    depsDevAdvisories?: string[];
+    /** Security advisories — ids from deps.dev, details filled in from OSV */
+    advisories?: OsvVulnDetail[];
     /** External links from deps.dev */
     externalLinks?: Array<{ label: string; url: string; }>;
     /** True if this package is a micropackage (small footprint, narrow scope) */
@@ -53,10 +55,10 @@ export interface GraphNodeData {
     repoUrl?: string;
     /** Minified + gzip sizes from bundlephobia (npm packages only) */
     bundleSize?: { size: number; gzip: number; };
-    /** Repository stats fetched via ungh (GitHub repos only) */
-    repoStats?: { stars: number; forks: number; pushedAt?: string; };
-    /** OS package-manager repos that ship this project (from repology) */
-    distroRepos?: string[];
+    /** Repository stats from ungh (GitHub) or ecosyste.ms repo metadata */
+    repoStats?: RepoStats;
+    /** Metrics from ecosyste.ms (all ecosystems, no key required) */
+    ecosystemsMs?: EcosysteMsInfo;
     /** Metrics from libraries.io (only when an API key is configured) */
     librariesIo?: { dependents?: number; stars?: number; rank?: number; };
     /** Published CLI commands (from the package.json `bin` field) */

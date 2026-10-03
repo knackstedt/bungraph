@@ -8,7 +8,8 @@ const DB_VERSION = 1;
 const STORE_REGISTRY = 'registry';
 
 // TTL constants in milliseconds
-const REGISTRY_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
+export const REGISTRY_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days — version-immutable data
+export const LIVE_TTL = 24 * 60 * 60 * 1000; // 24 hours — packuments, dist-tags, repo stats
 
 interface CacheEntry<T> {
     key: string;
@@ -131,11 +132,13 @@ export const PersistentCache = {
 
 
     /**
-     * Get or compute registry data with deduplication
+     * Get or compute registry data with deduplication.
+     * `ttl` overrides the 30-day default for mutable data (packuments with
+     * moving dist-tags, repo stats, download counts).
      */
-    async getOrComputeRegistry<T>(key: string, compute: () => Promise<T>): Promise<T> {
+    async getOrComputeRegistry<T>(key: string, compute: () => Promise<T>, ttl: number = REGISTRY_TTL): Promise<T> {
         // Check persistent cache first
-        const cached = await this.getRegistry(key) as T | null;
+        const cached = await get<T>(STORE_REGISTRY, key, ttl) as T | null;
         if (cached !== null) {
             return cached;
         }
@@ -148,7 +151,12 @@ export const PersistentCache = {
 
         // Execute computation
         const promise = compute().then(async (result) => {
-            await this.setRegistry(key, result);
+            // Don't cache nullish results — feeds return null on transient
+            // failures (rate limits, 503s) and we shouldn't pin that for the
+            // full TTL
+            if (result !== null && result !== undefined) {
+                await this.setRegistry(key, result);
+            }
             inFlightRegistry.delete(key);
             return result;
         }).catch((err) => {

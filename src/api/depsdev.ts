@@ -1,4 +1,4 @@
-import { PersistentCache } from '../utils/cache';
+import { LIVE_TTL, PersistentCache } from '../utils/cache';
 import { withRetry, PermanentError } from '../utils/retry';
 
 export type PackageSystem = 'GO' | 'RUBYGEMS' | 'NPM' | 'CARGO' | 'MAVEN' | 'PYPI' | 'NUGET';
@@ -43,12 +43,9 @@ export interface DepsDevVersionInfo {
     isDeprecated?: boolean;
     deprecationReason?: string;
     licenses?: string[];
-    advisories?: DepsDevAdvisory[];
+    /** The deps.dev API field is `advisoryKeys`, not `advisories`. */
+    advisoryKeys?: DepsDevAdvisory[];
     links?: DepsDevLink[];
-}
-
-function encodePackageName(name: string): string {
-    return encodeURIComponent(name).replace(/%2F/g, '%252F');
 }
 
 function systemToString(system: PackageSystem): string {
@@ -60,7 +57,9 @@ export async function fetchPackage(system: PackageSystem, name: string, signal?:
 
     const fetchAndCache = async (): Promise<DepsDevPackage> => {
         return await withRetry(async () => {
-            const encodedName = encodePackageName(name);
+            // deps.dev expects single-encoded names — %40scope%2Fname works,
+            // %252F (double-encoded) 404s
+            const encodedName = encodeURIComponent(name);
             const systemStr = systemToString(system);
             const url = `https://api.deps.dev/v3/systems/${systemStr}/packages/${encodedName}`;
 
@@ -80,7 +79,8 @@ export async function fetchPackage(system: PackageSystem, name: string, signal?:
         }, 5, 2500, signal);
     };
 
-    return PersistentCache.getOrComputeRegistry(cacheKey, fetchAndCache);
+    // Package-level data (version list, default version) changes on publish
+    return PersistentCache.getOrComputeRegistry(cacheKey, fetchAndCache, LIVE_TTL);
 }
 
 export async function fetchVersionInfo(
@@ -93,7 +93,7 @@ export async function fetchVersionInfo(
 
     const fetchAndCache = async (): Promise<DepsDevVersionInfo> => {
         return await withRetry(async () => {
-            const encodedName = encodePackageName(name);
+            const encodedName = encodeURIComponent(name);
             const encodedVersion = encodeURIComponent(version);
             const systemStr = systemToString(system);
             const url = `https://api.deps.dev/v3/systems/${systemStr}/packages/${encodedName}/versions/${encodedVersion}`;
@@ -118,7 +118,7 @@ export async function fetchVersionInfo(
 }
 
 export function getSecurityAdvisories(versionInfo: DepsDevVersionInfo): string[] {
-    return versionInfo.advisories?.map(a => a.id) || [];
+    return versionInfo.advisoryKeys?.map(a => a.id) || [];
 }
 
 export function getSPDXLicenses(versionInfo: DepsDevVersionInfo): string[] {
