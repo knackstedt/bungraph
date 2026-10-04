@@ -1,4 +1,5 @@
 import type { Edge, Node } from '@xyflow/react';
+import type { DepsDevVersion } from '../api/depsdev';
 import type { GraphNodeData, ResolvedGraph } from './resolver';
 
 export type TimelineNodeStatus = 'added' | 'updated' | 'removed' | 'unchanged' | 'pending-removal';
@@ -41,7 +42,10 @@ function parseSemver(version: string): { major: number; minor: number; patch: nu
  */
 export function isPrerelease(version: string): boolean {
     const parsed = parseSemver(version);
-    if (!parsed) return /-(alpha|beta|rc|pre|canary|next|dev|snapshot)/i.test(version);
+    // Go pseudo-versions aren't strict semver: both the base form
+    // (v0.0.0-20060102150405-abcdef012345) and the pre-release form
+    // (v1.2.3-0.20060102150405-abcdef012345) count as prereleases here.
+    if (!parsed) return /-(?:0\.)?\d{14}-[0-9a-f]{8,}|-(alpha|beta|rc|pre|canary|next|dev|snapshot)/i.test(version);
     return parsed.prerelease.length > 0;
 }
 
@@ -280,35 +284,17 @@ export function convertToTimelineGraph(
 }
 
 /**
- * Build a timeline from package metadata
+ * Build a timeline from a deps.dev package's version list — the uniform
+ * history source across all five ecosystems. Versions without a
+ * publishedAt date are skipped since they can't be ordered reliably.
  */
-export function buildTimelineFromVersions<T extends { time?: Record<string, string> | string }>(
-    versions: Record<string, T>,
-    publishedTimes: Record<string, string>
-): TimelineVersion[] {
-    const timeline: TimelineVersion[] = [];
-
-    for (const [version, data] of Object.entries(versions)) {
-        // Handle both string time and Record<string, string> time
-        let date: string | undefined;
-        if (typeof data.time === 'string') {
-            date = data.time;
-        } else if (typeof data.time === 'object' && data.time !== null) {
-            // It's a Record, try to find version-specific time
-            date = data.time[version];
-        }
-        if (!date) {
-            date = publishedTimes[version] || publishedTimes.modified;
-        }
-        if (date) {
-            timeline.push({
-                version,
-                date,
-                isPrerelease: isPrerelease(version)
-            });
-        }
-    }
-
-    // Sort by date ascending (oldest first)
-    return timeline.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+export function buildTimelineFromDepsDev(versions: DepsDevVersion[]): TimelineVersion[] {
+    return versions
+        .filter(v => !!v.publishedAt)
+        .map(v => ({
+            version: v.versionKey.version,
+            date: v.publishedAt!,
+            isPrerelease: isPrerelease(v.versionKey.version)
+        }))
+        .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 }

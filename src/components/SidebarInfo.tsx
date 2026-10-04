@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDownloads } from '../api/npm';
 import type { DependencySource, GraphNodeData } from '../graph/resolver';
 import { MICROPACKAGE_SIZE_THRESHOLD } from '../graph/resolver';
-import { formatBytes } from '../utils/format';
+import { formatBytes, formatVersion } from '../utils/format';
 
 import ReactMarkdown from 'react-markdown';
 import rehypeSanitize from 'rehype-sanitize';
@@ -144,7 +144,7 @@ export function SidebarInfo({ nodeData, micropackageThreshold = MICROPACKAGE_SIZ
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
                                 <h3 className="gradient-text" style={{ fontSize: '24px', margin: 0 }}>{nodeData.pkgName}</h3>
                                 <span style={{ padding: '2px 8px', background: 'rgba(59, 130, 246, 0.2)', color: 'var(--accent-blue)', borderRadius: '12px', fontSize: '12px', fontWeight: 600 }}>
-                                    v{nodeData.version}
+                                    {formatVersion(nodeData.version)}
                                 </span>
                             </div>
 
@@ -280,7 +280,7 @@ export function SidebarInfo({ nodeData, micropackageThreshold = MICROPACKAGE_SIZ
                                         <div>
                                             <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '4px' }}>Latest Stable</div>
                                             <span style={{ padding: '4px 8px', background: 'rgba(234, 179, 8, 0.2)', color: 'var(--accent-amber)', borderRadius: '4px', fontSize: '13px', fontWeight: 600 }}>
-                                                v{nodeData.latestVersion}
+                                                {formatVersion(nodeData.latestVersion)}
                                             </span>
                                         </div>
                                     )}
@@ -290,7 +290,7 @@ export function SidebarInfo({ nodeData, micropackageThreshold = MICROPACKAGE_SIZ
                                             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                                                 {nodeData.newerVersions.map((v, idx) => (
                                                     <span key={idx} style={{ padding: '3px 8px', background: 'rgba(59, 130, 246, 0.15)', color: 'var(--accent-blue)', borderRadius: '4px', fontSize: '12px' }}>
-                                                        v{v}
+                                                        {formatVersion(v)}
                                                     </span>
                                                 ))}
                                             </div>
@@ -302,7 +302,7 @@ export function SidebarInfo({ nodeData, micropackageThreshold = MICROPACKAGE_SIZ
                                             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                                                 {nodeData.prereleaseVersions.map((v, idx) => (
                                                     <span key={idx} style={{ padding: '3px 8px', background: 'rgba(139, 92, 246, 0.15)', color: 'var(--accent-violet)', borderRadius: '4px', fontSize: '12px' }}>
-                                                        v{v}
+                                                        {formatVersion(v)}
                                                     </span>
                                                 ))}
                                             </div>

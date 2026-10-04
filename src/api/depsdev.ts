@@ -3,6 +3,20 @@ import { withRetry, PermanentError } from '../utils/retry';
 
 export type PackageSystem = 'GO' | 'RUBYGEMS' | 'NPM' | 'CARGO' | 'MAVEN' | 'PYPI' | 'NUGET';
 
+export const ECOSYSTEM_SYSTEMS = {
+    npm: 'NPM',
+    pypi: 'PYPI',
+    crates: 'CARGO',
+    go: 'GO',
+    nuget: 'NUGET'
+} as const;
+
+export type EcosystemKey = keyof typeof ECOSYSTEM_SYSTEMS;
+
+export function packageSystemFor(ecosystem: string): PackageSystem | null {
+    return (ECOSYSTEM_SYSTEMS as Record<string, PackageSystem>)[ecosystem] ?? null;
+}
+
 export interface DepsDevVersionKey {
     system: PackageSystem;
     name: string;

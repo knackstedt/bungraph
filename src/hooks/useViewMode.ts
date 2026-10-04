@@ -122,6 +122,8 @@ export function useViewMode() {
     const enterCompare = useCallback(() => setMode('compare'), []);
 
     const enterTimeline = useCallback((versions: TimelineVersion[]) => {
+        comparisonAbortRef.current.left?.abort();
+        comparisonAbortRef.current.right?.abort();
         timelineGraphCacheRef.current.clear();
         setTimelineVersions(versions);
         setMode('timeline');

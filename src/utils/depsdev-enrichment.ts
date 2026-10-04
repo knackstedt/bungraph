@@ -2,6 +2,7 @@ import {
     fetchVersionInfo,
     getSecurityAdvisories,
     getSPDXLicenses,
+    packageSystemFor,
     type PackageSystem,
     type DepsDevVersionInfo
 } from '../api/depsdev';
@@ -14,14 +15,8 @@ const ENRICHMENT_CONCURRENCY = 8;
 const MAX_ADVISORY_LOOKUPS = 8;
 
 function sourceToPackageSystem(source?: DependencySource): PackageSystem | null {
-    switch (source) {
-        case 'npm': return 'NPM';
-        case 'pypi': return 'PYPI';
-        case 'crates': return 'CARGO';
-        case 'go': return 'GO';
-        case 'nuget': return 'NUGET';
-        default: return null;
-    }
+    if (!source) return null;
+    return packageSystemFor(source);
 }
 
 /**

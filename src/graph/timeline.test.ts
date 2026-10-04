@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+    buildTimelineFromDepsDev,
     calculateAnimationSpeed,
     compareGraphs,
     distillVersions,
     getVersionChangeLevel,
     isPrerelease
 } from './timeline';
+import type { DepsDevVersion } from '../api/depsdev';
 import type { ResolvedGraph } from './resolver';
 
 function makeGraph(ids: Record<string, string>): ResolvedGraph {
@@ -26,6 +28,14 @@ describe('isPrerelease', () => {
         expect(isPrerelease('1.0.0-alpha.1')).toBe(true);
         expect(isPrerelease('1.0.0')).toBe(false);
         expect(isPrerelease('2.0.0-rc.1')).toBe(true);
+    });
+
+    it('flags go pseudo-versions as prerelease', () => {
+        // Base form: v0.0.0-<timestamp>-<hash>
+        expect(isPrerelease('v0.0.0-20151227120538-45e931908020')).toBe(true);
+        // Pre-release form: vX.Y.Z-0.<timestamp>-<hash>
+        expect(isPrerelease('v0.2.1-0.20160426022534-3612ec480ec4')).toBe(true);
+        expect(isPrerelease('v1.0.0')).toBe(false);
     });
 });
 
@@ -60,6 +70,41 @@ describe('calculateAnimationSpeed', () => {
         expect(calculateAnimationSpeed(2)).toBe(3000);
         expect(calculateAnimationSpeed(1000)).toBe(500);
         expect(calculateAnimationSpeed(120)).toBe(1500);
+    });
+});
+
+describe('buildTimelineFromDepsDev', () => {
+    const mkVersion = (version: string, publishedAt?: string): DepsDevVersion => ({
+        versionKey: { system: 'NPM', name: 'pkg', version },
+        publishedAt
+    });
+
+    it('sorts by publish date ascending', () => {
+        const timeline = buildTimelineFromDepsDev([
+            mkVersion('2.0.0', '2020-06-01T00:00:00Z'),
+            mkVersion('1.0.0', '2019-01-15T00:00:00Z'),
+            mkVersion('1.1.0', '2019-08-20T00:00:00Z')
+        ]);
+        expect(timeline.map(v => v.version)).toEqual(['1.0.0', '1.1.0', '2.0.0']);
+    });
+
+    it('skips versions without a publish date', () => {
+        const timeline = buildTimelineFromDepsDev([
+            mkVersion('1.0.0', '2019-01-15T00:00:00Z'),
+            mkVersion('1.0.1-beta')
+        ]);
+        expect(timeline.map(v => v.version)).toEqual(['1.0.0']);
+    });
+
+    it('flags prereleases and go pseudo-versions', () => {
+        const timeline = buildTimelineFromDepsDev([
+            mkVersion('1.0.0-rc.1', '2019-01-01T00:00:00Z'),
+            mkVersion('v0.0.0-20151227120538-45e931908020', '2015-12-27T12:05:38Z'),
+            mkVersion('1.0.0', '2019-02-01T00:00:00Z')
+        ]);
+        expect(timeline[0].isPrerelease).toBe(true);  // pseudo-version
+        expect(timeline[1].isPrerelease).toBe(true);  // rc
+        expect(timeline[2].isPrerelease).toBe(false);
     });
 });
 

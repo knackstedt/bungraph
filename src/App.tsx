@@ -16,11 +16,11 @@ import { buildPackageIdentifier, buildURL, parsePackageVersion, parseURLState, u
 
 import { loadEcosystem } from './graph/ecosystems';
 import { computeHighlightedGraph } from './graph/highlight';
-import { fetchPackageMeta } from './api/npm';
+import { fetchPackage, packageSystemFor } from './api/depsdev';
 import { detectManifestFileName, detectManifestUrl, parseManifestContent } from './utils/fetchManifest';
 import type { GraphNodeData, ResolvedGraph } from './graph/resolver';
 import { MICROPACKAGE_SIZE_THRESHOLD } from './graph/resolver';
-import { buildTimelineFromVersions } from './graph/timeline';
+import { buildTimelineFromDepsDev } from './graph/timeline';
 
 type NodeRelationship = 'selected' | 'upstream' | 'downstream' | 'dedicated' | 'both' | 'dimmed';
 type AppGraphNode = Node<Record<string, unknown> & GraphNodeData & { relationship?: NodeRelationship; searchMatch?: boolean; }>;
@@ -289,6 +289,9 @@ function App() {
     setErrorLine(null);
     setWarningLine(null);
     setNotFoundPackage(null);
+    // Resolving a package always means graph mode — leaving timeline/compare
+    // active would render the new package against stale mode state
+    viewMode.exitToGraph();
 
     const result = await resolution.run(
       { kind: 'package', ecosystem: registry, name: identifier, version },
@@ -303,10 +306,9 @@ function App() {
 
     const trimmed = searchInput.trim();
 
-    // Exit comparison mode if active
+    // Exit comparison mode if active (generateGraph exits timeline too)
     if (viewMode.isCompare) {
       viewMode.resetComparison();
-      viewMode.exitToGraph();
       // Clear the URL hash
       window.history.replaceState(null, '', '#');
     }
@@ -332,6 +334,7 @@ function App() {
     setErrorLine(null);
     setWarningLine(null);
     setManifestUrl(url);
+    viewMode.exitToGraph();
 
     const result = await resolution.run(
       { kind: 'manifestUrl', ecosystem: type, url },
@@ -402,7 +405,6 @@ function App() {
       // Exit comparison mode if active
       if (viewMode.isCompare) {
         viewMode.resetComparison();
-        viewMode.exitToGraph();
         // Clear the URL hash
         window.history.replaceState(null, '', '#');
       }
@@ -426,6 +428,7 @@ function App() {
           setLastSearchedVersion(fileType === 'pypi' ? undefined : manifest.data.version);
           setErrorLine(null);
           setWarningLine(null);
+          viewMode.exitToGraph();
 
           const result = await resolution.run(
             { kind: 'manifest', manifest },
@@ -602,15 +605,20 @@ function App() {
             <button
               type="button"
               onClick={async () => {
-                // Only support npm for now
-                if (!lastSearchedInput || lastSearchedRegistry !== 'npm') {
-                  setErrorLine('Timeline mode currently only supports npm packages');
+                if (!lastSearchedInput) return;
+                const system = packageSystemFor(lastSearchedRegistry);
+                if (!system) {
+                  setErrorLine(`Timeline mode does not support ${lastSearchedRegistry}`);
                   return;
                 }
                 try {
                   setTimelineLoading(true);
-                  const meta = await fetchPackageMeta(lastSearchedInput);
-                  const timeline = buildTimelineFromVersions(meta.versions, meta.time);
+                  const pkg = await fetchPackage(system, lastSearchedInput);
+                  const timeline = buildTimelineFromDepsDev(pkg.versions);
+                  if (timeline.length === 0) {
+                    setErrorLine('No version history found for this package');
+                    return;
+                  }
                   viewMode.enterTimeline(timeline);
                   setErrorLine(null);
                 } catch (err) {
@@ -619,8 +627,8 @@ function App() {
                   setTimelineLoading(false);
                 }
               }}
-              disabled={!lastSearchedInput || lastSearchedRegistry !== 'npm' || isLoading}
-              title={lastSearchedRegistry !== 'npm' ? 'Timeline mode currently only supports npm' : 'View historical timeline'}
+              disabled={!lastSearchedInput || isLoading}
+              title="View historical timeline"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -631,8 +639,8 @@ function App() {
                 borderRadius: '6px',
                 color: viewMode.isTimeline ? 'white' : 'var(--text-secondary)',
                 fontSize: '13px',
-                cursor: (!lastSearchedInput || lastSearchedRegistry !== 'npm' || isLoading) ? 'not-allowed' : 'pointer',
-                opacity: (!lastSearchedInput || lastSearchedRegistry !== 'npm') ? 0.5 : 1,
+                cursor: (!lastSearchedInput || isLoading) ? 'not-allowed' : 'pointer',
+                opacity: !lastSearchedInput ? 0.5 : 1,
                 transition: 'all 0.2s',
                 whiteSpace: 'nowrap'
               }}
@@ -685,7 +693,7 @@ function App() {
             fetchGraphForVersion={async (version) => {
               const cached = viewMode.timelineGraphCacheRef.current.get(version);
               if (cached) return cached;
-              const driver = await loadEcosystem('npm');
+              const driver = await loadEcosystem(lastSearchedRegistry);
               const graph = await driver.resolveTree(lastSearchedInput, version, { showPeerDeps });
               viewMode.timelineGraphCacheRef.current.set(version, graph);
               return graph;

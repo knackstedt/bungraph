@@ -1,5 +1,5 @@
 import type { Edge, Node } from '@xyflow/react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { layoutGraph } from '../graph/layout';
 import type { GraphNodeData, ResolvedGraph } from '../graph/resolver';
 import { calculateAnimationSpeed, compareGraphs, convertToTimelineGraph, distillVersions, type TimelineVersion } from '../graph/timeline';
@@ -81,8 +81,9 @@ export function TimelineView({
         animationSpeedRef.current = animationSpeed;
     }, [animationSpeed]);
 
-    // Distill versions for display
-    const distilledVersions = useRef(distillVersions(versions)).current;
+    // Distill versions for display — recomputed when the version list
+    // changes (e.g. re-entering timeline for another package)
+    const distilledVersions = useMemo(() => distillVersions(versions), [versions]);
 
     // Preload upcoming versions in background
     const preloadVersions = useCallback(async (startIndex: number) => {
@@ -379,7 +380,7 @@ export function TimelineView({
         }
     }, [distilledVersions, fetchGraphForVersion, preloadVersions]);
 
-    // Reset when package changes
+    // Reset when package or version list changes
     useEffect(() => {
         // Clear all state for new package
         setCurrentIndex(0);
@@ -401,7 +402,7 @@ export function TimelineView({
             preloadAbortRef.current.abort();
             preloadAbortRef.current = null;
         }
-    }, [packageName]);
+    }, [packageName, versions]);
 
     // Initial load
     useEffect(() => {

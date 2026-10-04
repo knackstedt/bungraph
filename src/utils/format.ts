@@ -18,3 +18,8 @@ export function formatNumber(num: number): string {
     }
     return num.toString();
 }
+
+/** Go module versions already carry a 'v' prefix — don't double it. */
+export function formatVersion(version: string): string {
+    return version.startsWith('v') ? version : `v${version}`;
+}

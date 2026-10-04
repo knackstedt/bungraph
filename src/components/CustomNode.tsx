@@ -5,7 +5,7 @@ import { AlertTriangle, Binary, CircleAlert, Cpu, ExternalLink, GitBranch, Githu
 import { memo, useCallback, useState } from 'react';
 import type { DependencySource, GraphNodeData } from '../graph/resolver';
 import { MICROPACKAGE_SIZE_THRESHOLD } from '../graph/resolver';
-import { formatBytes } from '../utils/format';
+import { formatBytes, formatVersion } from '../utils/format';
 import { useNodeVisibility } from './useNodeVisibility';
 import { collectWarningHighlights, matchesWarningToggles } from './nodeWarnings';
 import type { WarningToggles } from './WarningTogglesPanel';
@@ -384,7 +384,7 @@ export const CustomNode = memo(function CustomNode({ data, selected, positionAbs
                                 {data.pkgName}
                             </div>
                             <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                                v{data.version}
+                                {formatVersion(data.version)}
                                 {data.license && <span> · {data.license}</span>}
                             </div>
                         </div>
@@ -442,7 +442,7 @@ export const CustomNode = memo(function CustomNode({ data, selected, positionAbs
                                         {/* current version root */}
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', position: 'relative', marginBottom: '6px' }}>
                                             <div style={{ position: 'absolute', left: '-12px', top: '50%', transform: 'translateY(-50%)', width: '8px', height: '8px', borderRadius: '50%', background: 'var(--text-muted)', border: '2px solid rgba(15,17,21,0.98)' }} />
-                                            <span style={{ padding: '2px 8px', background: 'rgba(100, 116, 139, 0.25)', color: 'var(--text-muted)', borderRadius: '6px', fontSize: '11px', fontWeight: 500 }}>v{data.version}</span>
+                                            <span style={{ padding: '2px 8px', background: 'rgba(100, 116, 139, 0.25)', color: 'var(--text-muted)', borderRadius: '6px', fontSize: '11px', fontWeight: 500 }}>{formatVersion(data.version)}</span>
                                             <span style={{ fontSize: '10px', color: 'rgba(255,255,255,0.35)' }}>current</span>
                                         </div>
 
@@ -452,7 +452,7 @@ export const CustomNode = memo(function CustomNode({ data, selected, positionAbs
                                             return (
                                                 <div key={v} style={{ display: 'flex', alignItems: 'center', gap: '8px', position: 'relative', marginBottom: isLast && data.prereleaseVersions && data.prereleaseVersions.length > 0 ? '6px' : '4px' }}>
                                                     <div style={{ position: 'absolute', left: '-12px', top: '50%', transform: 'translateY(-50%)', width: '8px', height: '8px', borderRadius: '50%', background: 'var(--accent-emerald)', border: '2px solid rgba(15,17,21,0.98)' }} />
-                                                    <span style={{ padding: '2px 8px', background: 'rgba(16, 185, 129, 0.2)', color: 'var(--accent-emerald)', borderRadius: '6px', fontSize: '11px', fontWeight: 600 }}>v{v}</span>
+                                                    <span style={{ padding: '2px 8px', background: 'rgba(16, 185, 129, 0.2)', color: 'var(--accent-emerald)', borderRadius: '6px', fontSize: '11px', fontWeight: 600 }}>{formatVersion(v)}</span>
                                                     {isLast && <span style={{ fontSize: '10px', color: 'rgba(255,255,255,0.35)' }}>latest</span>}
                                                 </div>
                                             );
@@ -469,7 +469,7 @@ export const CustomNode = memo(function CustomNode({ data, selected, positionAbs
                                                     return (
                                                         <div key={v} style={{ display: 'flex', alignItems: 'center', gap: '8px', position: 'relative', marginBottom: isLast ? 0 : '4px' }}>
                                                             <div style={{ position: 'absolute', left: '-28px', top: '50%', transform: 'translateY(-50%)', width: '8px', height: '8px', borderRadius: '50%', background: 'rgb(139, 92, 246)', border: '2px solid rgba(15,17,21,0.98)' }} />
-                                                            <span style={{ padding: '2px 8px', background: 'rgba(139, 92, 246, 0.2)', color: 'rgb(167, 139, 250)', borderRadius: '6px', fontSize: '11px', fontWeight: 600 }}>v{v}</span>
+                                                            <span style={{ padding: '2px 8px', background: 'rgba(139, 92, 246, 0.2)', color: 'rgb(167, 139, 250)', borderRadius: '6px', fontSize: '11px', fontWeight: 600 }}>{formatVersion(v)}</span>
                                                             {isLast && <span style={{ fontSize: '10px', color: 'rgba(255,255,255,0.35)' }}>prerelease</span>}
                                                         </div>
                                                     );
@@ -701,7 +701,7 @@ export const CustomNode = memo(function CustomNode({ data, selected, positionAbs
             </div>
 
             <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '12px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                v{data.version} &bull; {data.lastPublish.split('T')[0]}
+                {formatVersion(data.version)} &bull; {data.lastPublish.split('T')[0]}
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-around', borderTop: '1px solid var(--border-color)', paddingTop: '8px' }}>
