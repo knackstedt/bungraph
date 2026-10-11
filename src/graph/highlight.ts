@@ -70,30 +70,39 @@ export function computeHighlightedGraph({
     const upstreamNodes = new Set<string>();
     const downstreamEdges = new Set<string>();
     const upstreamEdges = new Set<string>();
+    // Hop distance from the selected node for each edge on the walk
+    const downstreamEdgeDepth = new Map<string, number>();
+    const upstreamEdgeDepth = new Map<string, number>();
 
     const walk = (
         startId: string,
         neighbors: Map<string, string[]>,
         targetNodes: Set<string>,
-        targetEdges: Set<string>
+        targetEdges: Set<string>,
+        edgeDepth: Map<string, number>
     ) => {
         const queue = [startId];
         const visited = new Set<string>([startId]);
+        const nodeDepth = new Map<string, number>([[startId, 0]]);
 
         for (let i = 0; i < queue.length; i++) {
             const current = queue[i];
+            const depth = nodeDepth.get(current)! + 1;
             for (const next of neighbors.get(current) || []) {
-                targetEdges.add(`${current}->${next}`);
+                const key = `${current}->${next}`;
+                targetEdges.add(key);
+                edgeDepth.set(key, Math.min(edgeDepth.get(key) ?? Infinity, depth));
                 if (visited.has(next)) continue;
                 visited.add(next);
+                nodeDepth.set(next, depth);
                 targetNodes.add(next);
                 queue.push(next);
             }
         }
     };
 
-    walk(selectedNode, outgoing, downstreamNodes, downstreamEdges);
-    walk(selectedNode, incoming, upstreamNodes, upstreamEdges);
+    walk(selectedNode, outgoing, downstreamNodes, downstreamEdges, downstreamEdgeDepth);
+    walk(selectedNode, incoming, upstreamNodes, upstreamEdges, upstreamEdgeDepth);
 
     // Nodes reachable from any root WITHOUT passing through the selected node.
     // Computed once — a purely-downstream node is "dedicated" iff it isn't in
@@ -161,6 +170,14 @@ export function computeHighlightedGraph({
             relationship = relationshipByNode.get(edge.target) === 'dedicated' ? 'dedicated' : 'downstream';
         }
 
+        // Hop distance from the selected node — direct connections get the
+        // full accent color; anything deeper is one uniform faint descendant
+        // level, so "direct" vs "indirect" reads at a glance
+        const depth = isDownstream
+            ? (downstreamEdgeDepth.get(forwardKey) ?? 1)
+            : (upstreamEdgeDepth.get(reverseKey) ?? 1);
+        const isDirect = depth <= 1;
+
         let stroke = edge.type === 'peer' || edge.type === 'extra' ? '#c084fc' : 'var(--text-muted)';
         let opacity = edge.type === 'peer' || edge.type === 'extra' ? 0.6 : 0.14;
         let strokeWidth = edge.type === 'peer' || edge.type === 'extra' ? 3 : 2;
@@ -168,16 +185,16 @@ export function computeHighlightedGraph({
 
         if (relationship === 'upstream') {
             stroke = 'var(--accent-emerald)';
-            opacity = 0.95;
-            strokeWidth = 3;
+            opacity = isDirect ? 0.95 : 0.32;
+            strokeWidth = isDirect ? 3 : 2;
         } else if (relationship === 'downstream') {
             stroke = 'var(--accent-blue)';
-            opacity = 0.95;
-            strokeWidth = 3;
+            opacity = isDirect ? 0.95 : 0.32;
+            strokeWidth = isDirect ? 3 : 2;
         } else if (relationship === 'dedicated') {
             stroke = 'var(--accent-blue)';
-            opacity = 1;
-            strokeWidth = 2;
+            opacity = isDirect ? 1 : 0.3;
+            strokeWidth = isDirect ? 2 : 1.5;
             // Ensure dedicated peers/extras keep dash style
             strokeDasharray = edge.type === 'peer' || edge.type === 'extra' ? '6 6' : undefined;
         } else if (relationship === 'both') {
